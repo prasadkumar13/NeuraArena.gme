@@ -1,4 +1,4 @@
-"""PPO training and evaluation pipeline for NeuraArena.gme on CUDA."""
+"""PPO v2 training and evaluation pipeline for NeuraArena.gme Shadow Fight Edition."""
 
 from __future__ import annotations
 
@@ -20,16 +20,17 @@ from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecEnv
 import torch
 
+from arena import ACTION_NAMES, RL_NUM_ACTIONS
 from arena_env import NeuraArenaEnv
 
 PROJECT_DIR = Path(__file__).resolve().parent
 MODELS_DIR = PROJECT_DIR / "models"
-FINAL_MODEL_PATH = MODELS_DIR / "ppo_neuraarena.zip"
+FINAL_MODEL_PATH = MODELS_DIR / "ppo_neuraarena_v2.zip"
 LOG_CSV_PATH = MODELS_DIR / "training_log.csv"
 CURVE_PNG_PATH = MODELS_DIR / "training_curve.png"
 
 NUM_ENVS = 8
-FIRST_RUN_STEPS = 500_000
+FIRST_RUN_STEPS = 800_000
 EXTENSION_STEPS = 500_000
 MAX_EXTENSIONS = 2
 TARGET_WIN_RATE = 0.60
@@ -58,8 +59,7 @@ def build_vec_env(num_envs: int = NUM_ENVS, seed: int = 42) -> VecEnv:
     """Create 8 parallel SubprocVecEnv workers, falling back to DummyVecEnv if needed."""
     env_fns = [make_env(i, seed=seed) for i in range(num_envs)]
     try:
-        vec_env = SubprocVecEnv(env_fns, start_method="spawn")
-        return vec_env
+        return SubprocVecEnv(env_fns, start_method="spawn")
     except Exception as exc:
         print(f"[WARN] SubprocVecEnv failed ({exc}); falling back to DummyVecEnv.")
         return DummyVecEnv(env_fns)
@@ -141,7 +141,7 @@ class ArenaTrainingCallback(BaseCallback):
             self._next_progress += self.progress_interval
 
         while total_steps >= self._next_checkpoint:
-            ckpt_path = self.models_dir / f"ppo_neuraarena_{self._next_checkpoint}.zip"
+            ckpt_path = self.models_dir / f"ppo_neuraarena_v2_{self._next_checkpoint}.zip"
             self.model.save(ckpt_path)
             self.saved_checkpoints.append(ckpt_path)
             print(f"[Checkpoint] Saved {ckpt_path.name}", flush=True)
@@ -154,43 +154,87 @@ def evaluate_model(
     model: PPO,
     n_episodes: int = EVAL_EPISODES,
     seed_base: int = 5000,
-) -> dict[str, float | int]:
-    """Evaluate a PPO policy deterministically against ScriptedBot over n_episodes."""
-    env = NeuraArenaEnv()
+    batch_slots: int = 8,
+) -> dict[str, object]:
+    """Evaluate PPO policy deterministically over n_episodes and track action usage."""
+    num_slots = min(batch_slots, n_episodes)
+    envs = [NeuraArenaEnv() for _ in range(num_slots)]
+    obs_list: list[np.ndarray] = []
+    ep_rewards = [0.0] * num_slots
+    active = [True] * num_slots
+    next_ep_idx = 0
+
+    for i in range(num_slots):
+        obs, _ = envs[i].reset(seed=seed_base + next_ep_idx)
+        obs_list.append(obs)
+        next_ep_idx += 1
+
     wins = 0
     losses = 0
     draws = 0
-    rewards: list[float] = []
+    completed_rewards: list[float] = []
+    action_counts = np.zeros(RL_NUM_ACTIONS, dtype=np.int64)
 
-    for ep in range(n_episodes):
-        obs, _ = env.reset(seed=seed_base + ep)
-        done = False
-        ep_reward = 0.0
-        info: dict = {}
-        while not done:
-            action, _ = model.predict(obs, deterministic=True)
-            obs, reward, terminated, truncated, info = env.step(int(action))
-            ep_reward += reward
-            done = terminated or truncated
-        rewards.append(ep_reward)
-        winner = info.get("winner")
-        if winner == 1:
-            wins += 1
-        elif winner == 2:
-            losses += 1
-        else:
-            draws += 1
+    while any(active):
+        active_indices = [i for i, is_on in enumerate(active) if is_on]
+        obs_batch = np.stack([obs_list[i] for i in active_indices], axis=0)
+        actions, _ = model.predict(obs_batch, deterministic=True)
 
-    env.close()
-    win_rate = wins / n_episodes
+        for slot_pos, env_idx in enumerate(active_indices):
+            act = int(actions[slot_pos])
+            action_counts[act] += 1
+            obs, reward, terminated, truncated, info = envs[env_idx].step(act)
+            ep_rewards[env_idx] += reward
+            obs_list[env_idx] = obs
+
+            if terminated or truncated:
+                completed_rewards.append(ep_rewards[env_idx])
+                winner = info.get("winner")
+                if winner == 1:
+                    wins += 1
+                elif winner == 2:
+                    losses += 1
+                else:
+                    draws += 1
+
+                if next_ep_idx < n_episodes:
+                    new_obs, _ = envs[env_idx].reset(seed=seed_base + next_ep_idx)
+                    obs_list[env_idx] = new_obs
+                    ep_rewards[env_idx] = 0.0
+                    next_ep_idx += 1
+                else:
+                    active[env_idx] = False
+
+    for env in envs:
+        env.close()
+
+    total_actions = max(1, int(action_counts.sum()))
+    action_dist = {
+        ACTION_NAMES[i]: float(action_counts[i] / total_actions * 100.0)
+        for i in range(RL_NUM_ACTIONS)
+    }
+
     return {
         "episodes": n_episodes,
         "wins": wins,
         "draws": draws,
         "losses": losses,
-        "win_rate": win_rate,
-        "mean_reward": float(np.mean(rewards)),
+        "win_rate": wins / n_episodes,
+        "mean_reward": float(np.mean(completed_rewards)),
+        "total_actions": int(action_counts.sum()),
+        "action_dist": action_dist,
     }
+
+
+def print_action_distribution(eval_res: dict[str, object]) -> None:
+    """Print percentage usage across all 11 actions from evaluation."""
+    dist: dict[str, float] = eval_res["action_dist"]  # type: ignore[assignment]
+    total_act = eval_res["total_actions"]
+    print(f"Action Usage Distribution ({total_act:,} steps across {eval_res['episodes']} eval episodes):")
+    for name in ACTION_NAMES:
+        pct = dist.get(name, 0.0)
+        bar = "#" * int(round(pct / 2.5))
+        print(f"  - {name:<9}: {pct:>5.1f}%  {bar}")
 
 
 def plot_training_curve(log_path: Path, out_png: Path) -> None:
@@ -217,14 +261,14 @@ def plot_training_curve(log_path: Path, out_png: Path) -> None:
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(9, 6.8), dpi=150, sharex=True)
 
     ax1.plot(timesteps, mean_rewards, color="#2563EB", linewidth=2.0, label="Mean Reward (last 100)")
-    ax1.set_title("NeuraArena PPO Training Progress", fontsize=13, fontweight="bold")
+    ax1.set_title("NeuraArena v2 (Shadow Fight) PPO Training Progress", fontsize=13, fontweight="bold")
     ax1.set_ylabel("Mean Episode Reward", fontsize=10)
     ax1.grid(True, linestyle="--", alpha=0.45)
     ax1.spines["top"].set_visible(False)
     ax1.spines["right"].set_visible(False)
     ax1.legend(loc="best", fontsize=9)
 
-    ax2.plot(timesteps, win_rates, color="#10B981", linewidth=2.0, label="Win Rate vs Bot (last 100)")
+    ax2.plot(timesteps, win_rates, color="#10B981", linewidth=2.0, label="Win Rate vs Bot v2 (last 100)")
     ax2.axhline(60.0, color="#EF4444", linestyle="--", linewidth=1.4, label="Target (60%)")
     ax2.set_xlabel("Timesteps", fontsize=10)
     ax2.set_ylabel("Win Rate (%)", fontsize=10)
@@ -241,7 +285,7 @@ def plot_training_curve(log_path: Path, out_png: Path) -> None:
 
 
 def create_fresh_model(vec_env: VecEnv) -> PPO:
-    """Instantiate a new CUDA PPO model with the configured hyperparameters."""
+    """Instantiate CUDA PPO model with v1 baseline hyperparameters."""
     return PPO(
         policy="MlpPolicy",
         env=vec_env,
@@ -262,10 +306,10 @@ def create_fresh_model(vec_env: VecEnv) -> PPO:
 
 
 def run_training(fresh: bool = False) -> None:
-    """Train or resume PPO on CUDA, auto-extend if needed, and keep best checkpoint."""
+    """Train or resume v2 PPO on CUDA, auto-extend if needed, and keep best checkpoint."""
     if not torch.cuda.is_available():
         raise RuntimeError(
-            "CUDA is unavailable! Refusing to silently train on CPU. Check PyTorch cu128 installation."
+            "CUDA is unavailable! Refusing to silently train on CPU."
         )
 
     print(f"[Device] CUDA active: {torch.cuda.get_device_name(0)} (PyTorch {torch.__version__})")
@@ -274,7 +318,7 @@ def run_training(fresh: bool = False) -> None:
     if fresh:
         if LOG_CSV_PATH.exists():
             LOG_CSV_PATH.unlink()
-        for old_ckpt in MODELS_DIR.glob("ppo_neuraarena*.zip"):
+        for old_ckpt in MODELS_DIR.glob("ppo_neuraarena_v2*.zip"):
             old_ckpt.unlink()
 
     vec_env = build_vec_env(num_envs=NUM_ENVS, seed=42)
@@ -283,18 +327,15 @@ def run_training(fresh: bool = False) -> None:
     try:
         if FINAL_MODEL_PATH.exists() and not fresh:
             model = PPO.load(FINAL_MODEL_PATH, env=vec_env, device="cuda")
-            print(f"[Resume] Loaded existing model {FINAL_MODEL_PATH} at {model.num_timesteps:,} steps")
+            print(f"[Resume] Loaded existing v2 model {FINAL_MODEL_PATH} at {model.num_timesteps:,} steps")
             reset_steps = False
         else:
             model = create_fresh_model(vec_env)
-            print("[Start] Training fresh PPO model on CUDA (8 parallel envs)")
+            print("[Start] Training fresh v2 PPO model on CUDA (8 parallel envs)")
             reset_steps = True
 
-        best_win_rate = -1.0
-        best_model_source: Optional[Path] = None
         candidate_paths: list[Path] = []
 
-        # Stage 1: initial 500k steps
         cb = ArenaTrainingCallback(
             log_path=LOG_CSV_PATH,
             models_dir=MODELS_DIR,
@@ -306,21 +347,20 @@ def run_training(fresh: bool = False) -> None:
             reset_num_timesteps=reset_steps,
         )
         candidate_paths.extend(cb.saved_checkpoints)
-        stage_path = MODELS_DIR / f"ppo_neuraarena_stage_{model.num_timesteps}.zip"
+        stage_path = MODELS_DIR / f"ppo_neuraarena_v2_stage_{model.num_timesteps}.zip"
         model.save(stage_path)
         candidate_paths.append(stage_path)
 
         eval_res = evaluate_model(model, n_episodes=EVAL_EPISODES)
+        best_win_rate = float(eval_res["win_rate"])
+        best_model_source: Optional[Path] = stage_path
         print(
             f"\n[Eval @ {model.num_timesteps:,} steps] "
             f"W/D/L = {eval_res['wins']}/{eval_res['draws']}/{eval_res['losses']} | "
-            f"Win Rate = {eval_res['win_rate'] * 100:.1f}% | "
+            f"Win Rate = {best_win_rate * 100:.1f}% | "
             f"Mean Reward = {eval_res['mean_reward']:.2f}"
         )
-        best_win_rate = float(eval_res["win_rate"])
-        best_model_source = stage_path
 
-        # Extensions up to 2 x 500k (1.5M max) if below 60%
         extensions_used = 0
         while best_win_rate <= TARGET_WIN_RATE and extensions_used < MAX_EXTENSIONS:
             extensions_used += 1
@@ -339,22 +379,22 @@ def run_training(fresh: bool = False) -> None:
                 reset_num_timesteps=False,
             )
             candidate_paths.extend(cb_ext.saved_checkpoints)
-            stage_path = MODELS_DIR / f"ppo_neuraarena_stage_{model.num_timesteps}.zip"
+            stage_path = MODELS_DIR / f"ppo_neuraarena_v2_stage_{model.num_timesteps}.zip"
             model.save(stage_path)
             candidate_paths.append(stage_path)
 
             eval_res = evaluate_model(model, n_episodes=EVAL_EPISODES)
+            cur_wr = float(eval_res["win_rate"])
             print(
                 f"\n[Eval @ {model.num_timesteps:,} steps] "
                 f"W/D/L = {eval_res['wins']}/{eval_res['draws']}/{eval_res['losses']} | "
-                f"Win Rate = {eval_res['win_rate'] * 100:.1f}% | "
+                f"Win Rate = {cur_wr * 100:.1f}% | "
                 f"Mean Reward = {eval_res['mean_reward']:.2f}"
             )
-            if float(eval_res["win_rate"]) > best_win_rate:
-                best_win_rate = float(eval_res["win_rate"])
+            if cur_wr > best_win_rate:
+                best_win_rate = cur_wr
                 best_model_source = stage_path
 
-        # Compare saved 100k checkpoints as well so we strictly keep the best-performing one
         print("\n[Select Best Checkpoint] Comparing checkpoints over 100 episodes...")
         seen: set[Path] = set()
         for ckpt in candidate_paths:
@@ -363,12 +403,13 @@ def run_training(fresh: bool = False) -> None:
             seen.add(ckpt)
             ckpt_model = PPO.load(ckpt, device="cuda")
             res = evaluate_model(ckpt_model, n_episodes=EVAL_EPISODES)
+            wr = float(res["win_rate"])
             print(
                 f"  - {ckpt.name}: {res['wins']}/{res['draws']}/{res['losses']} "
-                f"({res['win_rate'] * 100:.1f}%)"
+                f"({wr * 100:.1f}%)"
             )
-            if float(res["win_rate"]) > best_win_rate:
-                best_win_rate = float(res["win_rate"])
+            if wr > best_win_rate:
+                best_win_rate = wr
                 best_model_source = ckpt
 
         if best_model_source is not None and best_model_source.exists():
@@ -376,27 +417,29 @@ def run_training(fresh: bool = False) -> None:
         else:
             model.save(FINAL_MODEL_PATH)
 
-        # Remove temporary stage snapshot files while keeping 100k checkpoints and final model
-        for stage_file in MODELS_DIR.glob("ppo_neuraarena_stage_*.zip"):
+        for stage_file in MODELS_DIR.glob("ppo_neuraarena_v2_stage_*.zip"):
             stage_file.unlink()
 
-        final_model = PPO.load(FINAL_MODEL_PATH, device="cuda")
+        torch.set_num_threads(1)
+        final_model = PPO.load(FINAL_MODEL_PATH, device="cpu")
         final_eval = evaluate_model(final_model, n_episodes=EVAL_EPISODES)
         total_wall_sec = time.perf_counter() - wall_start
 
-        print("\n" + "=" * 64)
-        print("FINAL TRAINING SUMMARY")
-        print("=" * 64)
+        print("\n" + "=" * 68)
+        print("FINAL TRAINING SUMMARY (v2)")
+        print("=" * 68)
         print(f"Best Checkpoint Source : {best_model_source.name if best_model_source else FINAL_MODEL_PATH.name}")
         print(f"Saved Final Model      : {FINAL_MODEL_PATH}")
         print(f"Total Timesteps        : {model.num_timesteps:,}")
         print(f"Extensions Used        : {extensions_used} / {MAX_EXTENSIONS}")
         print(
             f"Final Eval (100 eps)   : W={final_eval['wins']} D={final_eval['draws']} "
-            f"L={final_eval['losses']} -> Win Rate = {final_eval['win_rate'] * 100:.1f}%"
+            f"L={final_eval['losses']} -> Win Rate = {float(final_eval['win_rate']) * 100:.1f}% | "
+            f"Mean Reward = {float(final_eval['mean_reward']):.2f}"
         )
         print(f"Total Wall-Clock Time  : {total_wall_sec:.1f}s ({total_wall_sec / 60.0:.2f} min)")
-        print("=" * 64)
+        print("=" * 68)
+        print_action_distribution(final_eval)
 
         plot_training_curve(LOG_CSV_PATH, CURVE_PNG_PATH)
     finally:
@@ -404,26 +447,26 @@ def run_training(fresh: bool = False) -> None:
 
 
 def run_eval_only() -> None:
-    """Evaluate existing models/ppo_neuraarena.zip over 100 deterministic episodes."""
+    """Evaluate existing models/ppo_neuraarena_v2.zip over 100 deterministic episodes."""
     if not FINAL_MODEL_PATH.exists():
         print(f"Error: Model not found at {FINAL_MODEL_PATH}. Run: python train.py")
         return
-    # Single-env deterministic MlpPolicy rollout is fastest on 1 CPU thread
-    # while producing identical policy predictions.
     torch.set_num_threads(1)
     model = PPO.load(FINAL_MODEL_PATH, device="cpu")
     res = evaluate_model(model, n_episodes=EVAL_EPISODES)
     print(
         f"[Eval Only] {FINAL_MODEL_PATH.name} ({res['episodes']} episodes): "
         f"W={res['wins']} D={res['draws']} L={res['losses']} | "
-        f"Win Rate = {res['win_rate'] * 100:.1f}% | Mean Reward = {res['mean_reward']:.2f}"
+        f"Win Rate = {float(res['win_rate']) * 100:.1f}% | "
+        f"Mean Reward = {float(res['mean_reward']):.2f}"
     )
+    print_action_distribution(res)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train PPO fighter for NeuraArena.gme")
+    parser = argparse.ArgumentParser(description="Train v2 PPO fighter for NeuraArena.gme")
     parser.add_argument("--fresh", action="store_true", help="Start training from scratch")
-    parser.add_argument("--eval-only", action="store_true", help="Evaluate existing final model")
+    parser.add_argument("--eval-only", action="store_true", help="Evaluate existing v2 final model")
     args = parser.parse_args()
 
     if args.eval_only:

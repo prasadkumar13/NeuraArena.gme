@@ -2,3 +2,4 @@ __pycache__/
 *.pyc
 *.pyo
 models/ppo_neuraarena_*.zip
+!models/ppo_neuraarena_v2.zip

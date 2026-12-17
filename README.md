@@ -1,126 +1,111 @@
 # NeuraArena.gme — AI That Learns to Fight
 
-**NeuraArena.gme** is a 2D arena fighter built in Python where the enemy AI is **not** hard-coded with combat rules—it **learns to fight from scratch** through Reinforcement Learning (**Gymnasium + Stable-Baselines3 PPO + PyTorch on CUDA**).
+**NeuraArena.gme (v2 — Shadow Fight Edition)** is a 2D silhouette stickman martial-arts arena fighter built in Python where the enemy AI is **not** hard-coded with combat rules—it **learns to fight from scratch** through Reinforcement Learning (**Gymnasium + Stable-Baselines3 PPO + PyTorch on CUDA**).
+
+All visuals—animated joint-interpolated stickmen, moody moonlit gradient backdrop, floor reflections, dash afterimages, hit sparks, energy blasts, and HUD—are drawn procedurally using `pygame` primitives with zero external assets.
 
 ---
 
-## Demo & Controls
+## Shadow Fight Edition Highlights & Controls
 
-Fight in a dark 900×540 arena at 60 FPS using custom `pygame` primitives (acid-lime player vs. crimson AI, hit flashes, screen shake, attack swing arcs, block shields, smooth trailing health bars, and round win pips).
+Fight at 60 FPS with HP (100), **Stamina (100)**, **Meter (0–100)**, parries, low sweeps, combos, dashes, projectiles, and cinematic slow-motion K.O.s.
 
 | Action | Primary Key | Alternate Key(s) |
 | :--- | :---: | :---: |
-| Move Left | `A` | `←` |
-| Move Right | `D` | `→` |
+| Move Left / Right | `A` / `D` | `←` / `→` |
 | Jump | `W` | `↑` / `Space` |
-| Block (reduces damage to 1 chip) | `S` | `↓` |
-| Light Attack (70 px, 6 dmg) | `J` | `Z` / `Numpad 1` |
-| Heavy Attack (76 px, 13 dmg, human only) | `K` | `X` / `Numpad 2` |
+| Block / Crouch-Block (hold > 6 frames) | `S` | `↓` |
+| Light Punch (fast combo starter) | `J` | `Z` / `Numpad 1` |
+| Heavy Kick (big knockback / combo finisher) | `K` | `X` / `Numpad 2` |
+| Low Sweep (beats standing block, knockdown) | `L` | `C` |
+| Dash (i-frames, costs 20 stamina) | `Shift` or double-tap `A`/`D` | `V` |
+| Energy Blast (projectile, costs 25 meter) | `U` | `B` |
+| Ultimate Spin Kick (costs 100 meter) | `I` | `N` |
 | Switch AI Difficulty (in AI mode) | `1` / `2` / `3` | Easy / Medium / Hard |
-| Rematch (after round end) | `R` | — |
-| Return to Menu / Quit | `Esc` | — |
+| Toggle Infinite HP (Training Dummy mode) | `T` | — |
+| Rematch / Return to Menu | `R` / `Esc` | — |
 
 ---
 
-## Modes & Difficulties
+## Skills & Combat Mechanics
 
-Launch via `python main.py` to access the interactive menu:
+- **Light Punch (`4-3-8`, 5 dmg, 8 stamina, 78 px):** Fast jab; hitting within recovery chains into a faster 2nd light (`startup 3`) and a Heavy Kick finisher (`+3` bonus damage -> `"3 HITS!"`).
+- **Heavy Kick (`10-4-16`, 11 dmg, 18 stamina, 88 px):** High roundhouse with heavy knockback; causes knockdown at low defender HP (`<= 30`).
+- **Low Sweep (`8-4-14`, 7 dmg, 14 stamina, 84 px):** Hits low—beats standing block for full damage and causes a 25-frame knockdown. Stopped by crouch-block (`S` held > 6 frames or `↓`).
+- **Block & Parry:** Blocking reduces hits to `1` chip damage and drains `10` stamina (guard break at `0` stamina stuns `30` frames). Timing block within `4` frames before impact triggers a **Parry**—stuns the attacker `20` frames and grants `+15` meter.
+- **Dash (`20` stamina):** `14 px/frame` burst for `8` frames with invulnerability during frames `2–6` (`20`-frame cooldown). Disabled when exhausted.
+- **Energy Blast (`25` meter):** Fires a chest-height projectile at `11 px/frame` (`9` dmg, `2` chip on block; jump/dash/parry avoids it). Max 1 active projectile per fighter.
+- **Ultimate (`100` meter):** Dramatic `18`-frame startup (interruptible—meter lost if hit), `110` px range, `24` dmg, knockdown, screen flash, and slow-motion impact.
+- **Stamina & Exhaustion:** Regenerates `0.55/frame` when not attacking/dashing. Hitting `0` stamina causes **EXHAUSTED** status (halved walk speed, no dash/heavy) until stamina recovers `> 30`.
 
-1. **`[1]` vs Scripted Bot** — Fight `ScriptedBot`, a rule-based opponent with a 6-frame human-like reaction delay.
-2. **`[2]` vs Trained AI** — Fight the trained PPO neural network (`models/ppo_neuraarena.zip`) controlling the right-side fighter via mirrored observations:
-   - **Easy (`1`)**: 40% random actions
-   - **Medium (`2`)**: 15% random actions
-   - **Hard (`3`)**: 0% random actions (pure deterministic PPO policy)
-3. **`[3]` Watch AI vs Bot** — Spectate the trained PPO agent battling `ScriptedBot` with automatic rematches and a live session tally.
-4. **`[4]` Quit**
+---
+
+## Game Modes
+
+Launch via `python main.py`:
+
+1. **`[1]` vs Scripted Bot** — Fight `ScriptedBot` v2 (6-frame human-like reaction delay, mixups, blasts, dashes, parries).
+2. **`[2]` vs Trained AI** — Fight `models/ppo_neuraarena_v2.zip` using mirrored observations:
+   - **Easy (`1`)**: 40% random actions · **Medium (`2`)**: 15% random · **Hard (`3`)**: 0% random (pure PPO)
+3. **`[3]` Watch AI vs Bot** — Spectate Trained AI v2 vs `ScriptedBot` v2 with auto-rematch and running win tally.
+4. **`[4]` Training Dummy** — Practice combos, sweeps, blasts, and ultimates against an idle dummy (`[T]` toggles Infinite HP).
+5. **`[5]` Quit**
 
 ---
 
 ## Tech Stack
 
-- **Language:** Python 3.13
-- **Rendering & Input:** `pygame` (`2.6.1`)
-- **RL Environment:** `gymnasium` (`1.4.0`)
-- **RL Algorithm:** `stable-baselines3` (`2.9.2`) PPO (`MlpPolicy`, actor/critic `[256, 256]`)
-- **Deep Learning & GPU:** `torch` (`2.11.0+cu128` on NVIDIA GeForce RTX 5050 Laptop GPU)
-- **Data & Plotting:** `numpy` (`2.5.5`), `matplotlib` (`3.11.2`)
+- **Python 3.13** · **pygame** (`2.6.1`) · **gymnasium** (`1.4.0`)
+- **stable-baselines3** (`2.9.2`) PPO (`MlpPolicy`, actor/critic `[256, 256]`)
+- **torch** (`2.11.0+cu128` on NVIDIA GeForce RTX 5050 Laptop GPU) · **numpy** (`2.5.5`) · **matplotlib** (`3.11.2`)
 
 ---
 
 ## How the Reinforcement Learning Works
 
-The core simulation (`arena.py`) has zero `pygame` dependencies, allowing 8 parallel environment workers (`SubprocVecEnv`) to run headless at ~1,400 steps/sec while PPO optimizes on CUDA.
+`arena.py` runs completely headless (zero `pygame` imports), enabling 8 `SubprocVecEnv` workers to simulate at ~`1,280–2,400` steps/sec while PPO trains on CUDA.
 
-### 11-Number Observation Vector (normalized to `[-1, 1]`)
-1. Agent `x` position (scaled)
-2. Agent `y` position (scaled)
-3. Agent `HP / 100`
-4. Agent facing direction (`+1` / `-1`)
-5. Opponent `x` position (scaled)
-6. Opponent `y` position (scaled)
-7. Opponent `HP / 100`
-8. Opponent facing direction (`+1` / `-1`)
-9. Signed horizontal distance `(opp_x - me_x) / arena_width`
-10. Opponent currently attacking flag (`0` or `1`)
-11. Agent blocking or stunned flag (`0` or `1`)
+### 18-Number Observation Vector (normalized to `[-1, 1]`)
+`agent x, y, hp/100, stamina/100, meter/100, facing`, `opponent x, y, hp/100, stamina/100, meter/100, facing`, `signed distance`, `opponent attacking flag`, `opponent projectile active flag`, `signed projectile distance`, `agent exhausted flag`, `opponent downed flag`.
 
-*(When the trained AI plays on the right side in `play.py`, `build_observation` and `map_action_for_perspective` horizontally mirror positions, facing, and left/right actions so the policy sees the exact same spatial geometry it learned during training.)*
+*(In `play.py`, when the trained AI controls the right fighter, `build_observation()` and `map_action_for_perspective()` mirror coordinates, facing, and left/right moves so it sees the exact geometry from training.)*
 
-### 6-Action Discrete Space
-`0`: Idle · `1`: Move Left · `2`: Move Right · `3`: Jump · `4`: Light Attack · `5`: Block
-
-### Reward Design
-- **`+0.1`** per point of damage dealt to the bot
-- **`-0.1`** per point of damage taken
-- **`+10` / `-10` / `0`** on round win / loss / draw
-- **`-0.001`** per frame to encourage decisive fights
-- **`+0.002`** per frame when closing distance outside attack range (capped at `+1.0` per episode to prevent farming)
+### 11-Action Discrete Space & Reward Design
+- **Actions (`Discrete(11)`):** `0` idle, `1` left, `2` right, `3` jump, `4` light, `5` heavy, `6` sweep, `7` block, `8` dash, `9` blast, `10` ultimate. Invalid resource actions (`ultimate` without 100 meter, `blast` without 25 meter, `dash`/`heavy` when exhausted) become idle with a `-0.01` penalty.
+- **Rewards:** `+0.1` / dmg dealt, `-0.1` / dmg taken, `+10` / `-10` win / loss, `-0.001` / step, `+0.5` parry, `+0.3` combo follow-up hit, `+0.002` / step closing distance outside light range (capped at `+1.0` per episode).
 
 ---
 
-## Training Results
+## v1 vs v2 Training Results
 
-Measured on **NVIDIA GeForce RTX 5050 Laptop GPU** (`PyTorch 2.11.0+cu128`) using 8 parallel `SubprocVecEnv` workers:
+All results below were measured directly on **NVIDIA GeForce RTX 5050 Laptop GPU** (`PyTorch 2.11.0+cu128`):
 
-- **Total Timesteps:** `503,808` (target `> 60%` exceeded on first run; `0 / 2` extensions needed)
-- **Training Throughput:** ~`1,391–1,533` steps/sec (`359.4s` for the 500k rollout; `868.9s` / `14.48 min` total wall-clock time including all checkpoint evaluations)
-- **Selected Best Model:** `ppo_neuraarena_200000.zip` → saved as `models/ppo_neuraarena.zip`
-- **Final Deterministic Evaluation (100 episodes vs `ScriptedBot`):**
-  - **Wins / Draws / Losses:** `100 / 0 / 0`
-  - **Win Rate:** **`100.0%`**
-  - **Mean Episode Reward:** `14.23` (from `--eval-only`)
+| Metric | v1 (Archived in `models/v1/`) | v2 (Shadow Fight Edition) |
+| :--- | :---: | :---: |
+| Observation / Actions | 11 floats / `Discrete(6)` | 18 floats / `Discrete(11)` |
+| Total Training Timesteps | `503,808` | `802,816` |
+| Extensions Used | `0 / 2` | `0 / 2` |
+| Wall-Clock Time (incl. evals) | `868.9s` (`14.48 min`) | `709.2s` (`11.82 min`) |
+| Final Eval (100 eps vs Bot) | `100 / 0 / 0` (**`100.0%`**) | `100 / 0 / 0` (**`100.0%`**) |
+| Eval Mean Episode Reward | `14.23` | `18.16` |
 
-![NeuraArena PPO Training Curve](models/training_curve.png)
+### v2 Evaluation Action Distribution (`68,105` steps across 100 deterministic episodes)
+- **`light`:** `55.2%` · **`blast`:** `18.7%` · **`block`:** `17.8%` · **`heavy`:** `3.2%` · **`ultimate`:** `2.9%` · **`right`:** `1.7%` · **`idle`:** `0.2%` · **`jump`:** `0.1%` · **`dash`:** `0.1%` · **`left`:** `0.0%` · **`sweep`:** `0.0%`
+
+![NeuraArena v2 PPO Training Curve](models/training_curve.png)
 
 ---
 
-## How to Run
+## How to Run & Retrain
 
-1. **Install dependencies:**
-   ```bash
-   pip install -r requirements.txt
-   ```
-   *(For CUDA GPU acceleration, install PyTorch from the CUDA 12.8 wheel index: `pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128`)*
+```bash
+pip install -r requirements.txt
+python main.py
+```
 
-2. **Play the game:**
-   ```bash
-   python main.py
-   ```
-
-## How to Retrain or Evaluate
-
-- **Train / resume from `models/ppo_neuraarena.zip`:**
-  ```bash
-  python train.py
-  ```
-- **Train fresh from scratch:**
-  ```bash
-  python train.py --fresh
-  ```
-- **Evaluate the saved final model (100 deterministic episodes):**
-  ```bash
-  python train.py --eval-only
-  ```
+- **Train / resume v2 model:** `python train.py`
+- **Train fresh v2 model from scratch:** `python train.py --fresh`
+- **Evaluate `models/ppo_neuraarena_v2.zip` (100 eps + action distribution):** `python train.py --eval-only`
 
 ---
 
@@ -128,30 +113,23 @@ Measured on **NVIDIA GeForce RTX 5050 Laptop GPU** (`PyTorch 2.11.0+cu128`) usin
 
 ```text
 NeuraArena.gme/
-├── main.py            # Entry point & interactive mode/difficulty menu
-├── game.py            # Pygame renderer, HUD, and human input loop
-├── arena.py           # Pure headless 2D fighter physics & combat logic
-├── arena_env.py       # Gymnasium environment + shared perspective mirroring
-├── bot.py             # Rule-based ScriptedBot with reaction delay
-├── train.py           # CUDA PPO training, checkpointing, eval & curve plotting
+├── main.py            # Menu & mode launcher
+├── game.py            # Shadow Fight pygame renderer, particles & Training Dummy
+├── stickman.py        # Pure procedural skeleton & keyframe pose interpolation
+├── arena.py           # Pure headless v2 combat, stamina, meter & projectile logic
+├── arena_env.py       # Gymnasium environment (18-obs, 11-act) & mirroring helpers
+├── bot.py             # ScriptedBot v2 with 6-frame reaction delay
+├── train.py           # CUDA PPO v2 trainer, checkpoint selector & plotter
 ├── play.py            # Human vs Trained AI & Watch AI vs Bot modes
 ├── models/
-│   ├── ppo_neuraarena.zip   # Best trained PPO policy (100% eval win rate)
-│   ├── training_log.csv     # 10k-step reward & win-rate history
-│   └── training_curve.png   # Two-panel training progress plot (150 DPI)
+│   ├── v1/                  # Archived v1 final model, log & curve
+│   ├── ppo_neuraarena_v2.zip
+│   ├── training_log.csv
+│   └── training_curve.png
 ├── requirements.txt
 ├── .gitignore
 └── README.md
 ```
-
----
-
-## Roadmap
-
-- Phase 1: Pure `Arena` logic, `ScriptedBot`, `pygame` frontend, and `NeuraArenaEnv` ✅
-- Phase 2: CUDA PPO training pipeline, checkpoints, evaluation, and training curve ✅
-- Phase 3: Human vs Trained AI (Easy/Medium/Hard) and Watch AI vs Bot modes ✅
-- Future: Self-play training curriculum, heavy attack option for the RL agent, and additional arenas
 
 ---
 
