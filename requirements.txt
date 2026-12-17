@@ -1,0 +1,7 @@
+pygame==2.6.1
+gymnasium==1.4.0
+stable-baselines3==2.9.2
+# Install CUDA build with: pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
+torch==2.11.0+cu128
+numpy==2.5.5
+matplotlib==3.11.2
